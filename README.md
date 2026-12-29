@@ -65,3 +65,7 @@ Open **Updates** to review the current inventory. **Check releases** contacts th
 Run `./tool/package.sh` from a Linux Flutter development environment with curl, rsvg-convert, sha256sum and mksquashfs installed. It downloads a pinned [AM revision](https://github.com/ivan-hc/AM/tree/fcfbe35ae9878b0a0dd16ebea940ad9e88e1db0f) and packages the modified AppMan 11-2 shell source, modules, notice and GPLv3 license in `usr/lib/appman-gui`. It builds the release bundle and checks the downloaded AppImage runtime against a pinned digest. If the upstream continuous runtime changes, verify the new release before updating the digest.
 
 The output is `build/AppMan-GUI-x86_64.AppImage`. Run `sha256sum -c build/AppMan-GUI-x86_64.AppImage.sha256` from the project root. The package includes Flutter and the app. It uses the host's GTK 3, GLib, graphics drivers and CLI tools. If FUSE is unavailable, use `--appimage-extract-and-run`.
+
+## License
+
+AppMan GUI is licensed under the [GNU General Public License](LICENSE), version 3 or any later version (`GPL-3.0-or-later`). The bundled AppMan scripts and other third-party components retain their respective licenses.

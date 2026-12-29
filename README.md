@@ -4,9 +4,21 @@
 
 [Download the latest Linux AppImage](https://github.com/amirulabu/appman-gui/releases/latest) · [Release history](https://github.com/amirulabu/appman-gui/releases)
 
+Browse, install and update AppImages on Linux with a Flutter desktop client for [AM and AppMan](https://github.com/ivan-hc/AM). The release includes AppMan for user-local installs, so you can get started without installing a separate package manager.
+
 Make the downloaded AppImage executable with `chmod +x AppMan-GUI-*-x86_64.AppImage`, then double-click it to launch.
 
-A Linux Flutter desktop client for AppImages managed by [AM and AppMan](https://github.com/ivan-hc/AM). The packaged AppImage includes AppMan for user-local installs. No separate AM or AppMan installation is required. **Settings → Package manager** offers Auto (installed AppMan, installed AM, then bundled AppMan), explicit installed managers, or Bundled. An absolute executable override takes precedence.
+## Screenshots
+
+![Explore showing six random AppImage picks, a Reroll button and creative tools](assets/screenshots/explore.png)
+
+| Application details | Settings |
+| --- | --- |
+| [![Krita installation page with package information and source links](assets/screenshots/details.png)](assets/screenshots/details.png) | [![Appearance and package manager choices with bundled AppMan selected](assets/screenshots/settings.png)](assets/screenshots/settings.png) |
+
+## Getting started
+
+**Settings → Package manager** offers Auto (installed AppMan, installed AM, then bundled AppMan), explicit installed managers, or Bundled. An absolute executable override takes precedence.
 
 Bundled AppMan shares the normal AppMan configuration and installed inventory. On first use it initializes the standard configuration with `~/Applications` when no location is configured. It does not install a global command, register shell completions or register URL handlers. System-wide installs require a separately configured AM. The catalog and downloads require network access, and the CLI uses host shell utilities.
 

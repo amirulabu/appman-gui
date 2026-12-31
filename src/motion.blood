@@ -1,0 +1,51 @@
+namespace appman
+
+fn control(mut v: ui.View<Msg>, p: Palette, key: str, box: ui.Box, base: ui.Style, move action: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let id = v.scope_id().child(key)
+    let hot = v.is_hovered(id)
+    let pressed = p.pressed == id
+    let glow = rgb(p.accent).with_alpha(0.54)
+    let style = v.style(ui.Style {
+        scale: if pressed { 0.96 } else { 1.0 }
+        transition: .Curve(if pressed { motion.Spring { duration: 0.11, bounce: 0.0 } } else { motion.POP.enter })
+        shadow_blur: if hot { 12.0 } else { 0.0 }
+        shadow_dy: if hot { 3.0 } else { 0.0 }
+        shadow_alpha: if hot { 0.20 } else { 0.0 }
+        border_w: if base.border_w > 0.0 { base.border_w } else { 2.0 }
+        border: if hot { .Some(glow) } else { .Some(base.border ?? ui.Color.clear()) }
+        pressed_border: .Some(rgb(if base.bg == .Some(rgb(p.accent)) { p.inverse } else { p.accent }))
+        ..base
+    })
+    let group = v.open_row(key, ui.Box { style, ..box })
+    v.on_click(action.clone())
+    match action {
+        .Settings => v.describe_label("Settings"),
+        .Refresh => v.describe_label("Refresh"),
+        .Back | .Close => v.describe_label("Back"),
+        .Select { id: name } => v.describe_label(title(name)),
+        .Page { name } => v.describe_label(name),
+        _ => v.describe_label(key),
+    }
+    body(mut v)
+    v.end(move group)
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.Press { id }),
+            .Up { button: .Left } => {
+                if e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h { .Send(action.clone()) }
+                else { .Send(.Release) }
+            }
+            .Key { key: .Space, repeat: true } | .Key { key: .Enter, repeat: true } => .Take,
+            .Blur | .Cancel => if pressed { .Send(.Release) } else { .Pass },
+            _ => .Pass,
+        }
+    }
+}
+
+fn trigger(mut v: ui.View<Msg>, p: Palette, text: str, move msg: Msg, size: f32 = 14.0) {
+    let style = ui.Style { radius: 12.0, hover_bg: .Some(rgb(p.hover)), pressed_bg: .Some(rgb(p.selected)) }
+    let box = ui.Box { w: .Hug, min_w: 34.0, min_h: 34.0, align: .Center, justify: .Center }.with_pad_xy(6.0, 0.0)
+    control(mut v, p, text, box, style, move msg) { mut v =>
+        label(mut v, text, size, 1, if size > 18.0 { p.muted } else { p.accent })
+    }
+}

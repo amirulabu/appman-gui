@@ -1,0 +1,159 @@
+namespace appman
+
+fn repository(url: str) -> str {
+    let parts = url.trim().split("/")
+    if parts.len() < 8 || parts[0] != "https:" || !parts[1].is_empty() || parts[2] != "github.com" { return "" }
+    if parts[5] != "releases" || parts[6] != "download" || !valid(parts[3]) || !valid(parts[4]) || parts[7].is_empty() { return "" }
+    "${parts[3]}/${parts[4]}"
+}
+
+fn version_numbers(text: str) -> Vec<u64> {
+    let tag = text.split("@")[0].trim().replace("-nightly.", ".")
+    let start = if tag.starts_with("v") || tag.starts_with("V") || tag.starts_with("M") { 1u64 } else { 0u64 }
+    let values = Vec.new<u64>()
+    for part in tag[start..tag.len()].clone().split(".") {
+        if part.is_empty() { return [] }
+        for i in 0..part.len() {
+            if part.byte(i) < 48 || part.byte(i) > 57 { return [] }
+        }
+        try {
+            values.push(std.num.parse_u64(part)?)
+        } catch {
+            std.Malformed { .. } => return [],
+            std.Overflow { .. } => return [],
+        }
+    }
+    if values.len() < 2 { return [] }
+    move values
+}
+
+@derive(Eq)
+enum Release {
+    Unknown
+    Current
+    Newer { tag: str }
+}
+
+fn comparison(current: str, tag: str) -> Release {
+    let a = version_numbers(current)
+    let b = version_numbers(tag)
+    if a.is_empty() || b.is_empty() { return .Unknown }
+    let i = 0u64
+    while i < a.len() || i < b.len() {
+        let x = if i < a.len() { a[i] } else { 0u64 }
+        let y = if i < b.len() { b[i] } else { 0u64 }
+        if x < y { return .Newer { tag: tag.clone() } }
+        if x > y { return .Current }
+        i += 1
+    }
+    .Current
+}
+
+fn inspect(mut app: App, system: bool) needs { std.sys.Env, std.sys.Fs } {
+    if app.locked { app.result = "Updates locked"; return }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let settings = std.sys.Fs.read_text("${config()}/appman/appman-config") ?? ""
+    let location = settings.split("\n")[0].trim()
+    let root = if location.is_empty() { "$home/Applications" } else if location.starts_with("/") { location.clone() } else { "$home/$location" }
+    app.locked = true
+    app.result = "No managed updater found"
+    for dir in [root.clone(), "/opt"] {
+        let base = "$dir/${app.id}"
+        if std.sys.Fs.exists("$base/AM-LOCK") ?? false { app.result = "Updates locked"; return }
+        if std.sys.Fs.exists("$base/AM-updater") ?? false {
+            app.locked = false
+            app.result = "Check with CLI"
+            let source = std.sys.Fs.read_text("$base/version") ?? ""
+            app.repo = repository(source)
+            if !app.repo.is_empty() {
+                let tag = source.trim().split("/")[7]
+                if tag.contains("-nightly.") { app.version = tag.clone() }
+            }
+            return
+        }
+        if !system { break }
+    }
+}
+
+fn available(app: App) -> bool {
+    !app.locked && app.release is .Newer { .. }
+}
+
+fn pending(apps: Vec<App>) -> Vec<str> {
+    let ids = Vec.new<str>()
+    for app in apps {
+        if available(app) && !ids.contains(app.id) { ids.push(app.id.clone()) }
+    }
+    move ids
+}
+
+fn scan_due(checked_at: Option<u64>, now: u64) -> bool {
+    let .Some(last) = checked_at else { return true }
+    now < last || now - last >= 15 * 60 * 1000000000u64
+}
+
+fn scan_if_due(mut child: Option<std.sys.IoChild>, mut s: State) needs { std.sys.Process } {
+    if s.page != "Updates" || !s.job.is_empty() || s.cli.is_empty() { return }
+    if scan_due(s.checked_at, std.perf.now_ns()) {
+        s.status = ""
+        start(mut child, mut s, "Scan", s.cli.clone(), ["-f"])
+    }
+}
+
+fn check_updates(mut child: Option<std.sys.IoChild>, mut s: State) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    s.queue = []
+    s.progress = 0
+    for i in 0..s.installed.len() {
+        s.installed[i].release = .Unknown
+        let app = s.installed[i]
+        if !app.locked && !app.repo.is_empty() && !s.queue.contains(app.id) { s.queue.push(app.id.clone()) }
+    }
+    next_job(mut child, mut s, true)
+}
+
+fn nightly_tag(raw: str) -> str {
+    let list = std.json.Cursor.new(raw)
+    for i in 0..30 {
+        try {
+            let item = list.index(i)?
+            let tag = item.field("tag_name")?.as_str()?
+            if tag.contains("-nightly.") && !(item.field("draft")?.as_bool()?) { return move tag }
+        } catch { std.json.Bad { .. } => break }
+    }
+    ""
+}
+
+test "release checks only use GitHub download paths" {
+    assert repository("https://github.com/org/app/releases/download/v1.0/tool") == "org/app"
+    assert repository("https://github.com.evil/org/app/releases/download/v1.0/tool").is_empty()
+    assert repository("https://github.com/org/../releases/download/v1/tool").is_empty()
+    assert repository("https://github.com/org/app/archive/main").is_empty()
+}
+
+test "only comparable newer releases qualify" {
+    assert comparison("1.9", "v1.10") == (Release.Newer { tag: "v1.10" })
+    assert comparison("M2.0@stable", "2.0.0") == .Current
+    assert comparison("3.1", "3.0") == .Current
+    assert comparison("nightly", "beta") == .Unknown
+    assert comparison("1.0", "") == .Unknown
+}
+
+test "nightly checks keep the installed channel" {
+    let tag = nightly_tag(r#"[{"tag_name":"v2.0"},{"tag_name":"v1.0-nightly.20261231.2","draft":false}]"#)
+    assert tag == "v1.0-nightly.20261231.2"
+    assert comparison("v1.0-nightly.20261231.1", tag) is .Newer { .. }
+}
+
+test "update all only includes confirmed updates once" {
+    let first = App { id: "first", info: "", release: .Newer { tag: "2.0" } }
+    let apps: Vec<App> = [first.clone(), first.clone(), App { id: "unknown", info: "" }, App { id: "current", info: "", release: .Current }, App { id: "locked", locked: true, ..first }]
+    let ids = pending(apps)
+    assert ids.len() == 1 && ids[0] == "first"
+}
+
+test "automatic checks wait fifteen minutes after completion" {
+    assert scan_due(.None, 1)
+    assert !scan_due(.Some(100), 100)
+    assert !scan_due(.Some(100), 900000000099)
+    assert scan_due(.Some(100), 900000000100)
+}

@@ -1,0 +1,51 @@
+namespace appman
+
+@derive(std.Json)
+struct Preferences {
+    theme: str
+    manager: str
+    path: str
+}
+
+fn preferences() -> Preferences needs { std.sys.Env, std.sys.Fs } {
+    let dir = "${config()}/appman-gui"
+    let saved = std.sys.Fs.read_text("$dir/preferences.json") ?? ""
+    let old = (std.sys.Fs.read_text("$dir/manager") ?? "").trim()
+    let manager = if old == "appman" || old == "am" { old.clone() } else { "Auto" }
+    let path = if old.starts_with("/") { old.clone() } else { "" }
+    std.json.decode<Preferences>(saved) ?? Preferences { theme: "System", manager: move manager, path: move path }
+}
+
+fn system_light() -> bool needs { std.sys.Process } {
+    let error = ""
+    let scheme = run("gsettings", ["get", "org.gnome.desktop.interface", "color-scheme"], mut error)
+    scheme.contains("prefer-light")
+}
+
+fn cache_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let base = std.sys.Env.var("XDG_CACHE_HOME") ?? "$home/.cache"
+    "$base/appman-gui"
+}
+
+fn cached_catalog(cli: str) -> Vec<App> needs { std.sys.Env, std.sys.Fs } {
+    let dir = cache_dir()
+    let key = std.json.encode(cli)
+    for file in ["blood-catalog.txt", "catalog.txt"] {
+        let raw = std.sys.Fs.read_text("$dir/$file") ?? ""
+        if raw.starts_with("$key\n") {
+            let apps = parse(raw, false)
+            if !apps.is_empty() { return move apps }
+        }
+    }
+    []
+}
+
+fn cache_catalog(cli: str, raw: str, mut status: str) needs { std.sys.Fs, std.sys.Env } {
+    let dir = cache_dir()
+    let key = std.json.encode(cli)
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("$dir/blood-catalog.txt", "$key\n$raw")?
+    } catch { std.sys.IoError { .. } => status = "Could not cache the catalog." }
+}

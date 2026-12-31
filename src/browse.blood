@@ -1,0 +1,143 @@
+namespace appman
+
+fn title(id: str) -> str {
+    match id {
+        "gimp" => "GIMP",
+        "vlc" => "VLC",
+        "obs-studio" => "OBS Studio",
+        "libreoffice" => "LibreOffice",
+        "keepassxc" => "KeePassXC",
+        "opencode-desktop" => "OpenCode Desktop",
+        "t3-code" => "T3 Code",
+        "lmstudio" => "LM Studio",
+        "openshot" => "OpenShot",
+        _ => "${std.text.ascii_upper_str(id[0..1].clone())}${id[1..id.len()]}",
+    }
+}
+
+fn badge(icons: Vec<Icon>, mut v: ui.View<Msg>, id: str, large: bool) {
+    let colors: Vec<u32> = [0x355fc0, 0xb34857, 0x076f72, 0x7852b5, 0x236b50]
+    let size = if large { 80.0 } else { 48.0 }
+    for icon in icons {
+        if icon.name == id {
+            let side = if large { 88.0 } else { 54.0 }
+            v.image("icon", ui.Size { w: side, h: side }, icon.handle)
+            return
+        }
+    }
+    let style = v.style(ui.Style { bg: .Some(rgb(colors[id.byte(0).to_u64() % colors.len()])), radius: size * 0.26 })
+    v.row("badge", ui.Box { style, w: fixed(size), h: fixed(size), align: .Center, justify: .Center }) { mut v =>
+        let end = if id.len() < 2 { id.len() } else { 2u64 }
+        label(mut v, std.text.ascii_upper_str(id[0..end].clone()), size * 0.38, 3, 0xffffff)
+    }
+}
+
+fn shorten(mut v: ui.View<Msg>, value: str, width: f32, font: ui.Font) -> str {
+    if v.measure_text(value, font) <= width { return value.clone() }
+    let n = value.len()
+    while n > 0 {
+        n = value.floor_char_boundary(n - 1)
+        let part = "${value[0..n]}…"
+        if v.measure_text(part, font) <= width { return move part }
+    }
+    ""
+}
+
+fn description(mut v: ui.View<Msg>, text: str, width: f32, p: Palette) {
+    let font = ui.Font.sized(14.0, 0)
+    let line = ""
+    for word in text.split(" ") {
+        let next = if line.is_empty() { word.clone() } else { "$line $word" }
+        if v.measure_text(next, font) > width {
+            if line.is_empty() { break }
+            label(mut v, line, 14.0, 0, p.muted)
+            label(mut v, shorten(mut v, text[line.len()..text.len()].trim(), width, font), 14.0, 0, p.muted)
+            return
+        }
+        line = move next
+    }
+    label(mut v, shorten(mut v, text, width, font), 14.0, 0, p.muted)
+}
+
+fn section(icons: Vec<Icon>, mut v: ui.View<Msg>, p: Palette, heading: str, apps: Vec<App>, order: str = "") {
+    if apps.is_empty() { return }
+    let width = v.width() - 76.0
+    let cols = if width >= 990.0 { 3u64 } else if width >= 630.0 { 2u64 } else { 1u64 }
+    let available = (width + 14.0) / cols.to_f32() - 126.0
+    let tracks = Vec.filled<ui.GridTrack>(cols, .Fr { n: 1.0 })
+    let card = ui.Style { bg: .Some(rgb(p.panel)), hover_bg: .Some(rgb(p.hover)), border: .Some(rgb(p.edge)), border_w: 1.0, radius: 15.0, clip_children: true }
+    v.col(heading, ui.Box { gap: 14.0 }) { mut v =>
+        v.row("heading", ui.Box { h: fixed(30.0), align: .Center }) { mut v =>
+            label(mut v, heading, 20.0, 3, p.ink)
+            if heading == "Random picks" {
+                v.spacer("space", .Fill, .Hug)
+                trigger(mut v, p, "⇄   Reroll", .Reroll)
+            } else if !order.is_empty() {
+                v.spacer("space", .Fill, .Hug)
+                trigger(mut v, p, "⇅   $order", .Sort)
+            }
+        }
+        v.grid("cards", ui.Box { gap: 14.0 }, tracks) { mut v =>
+            for i in 0..apps.len() {
+                let app = apps[i]
+                control(mut v, p, "app-$i-${app.id}", ui.Box { h: fixed(110.0), gap: 16.0, align: .Center }.with_pad_xy(18.0, 0.0), card, .Select { id: app.id.clone() }) { mut v =>
+                    v.row("art", ui.Box { w: fixed(54.0), justify: .Center, align: .Center }) { mut v =>
+                        badge(icons, mut v, app.id, false)
+                    }
+                    v.col("text", ui.Box { gap: 0.0 }) { mut v =>
+                        let name = shorten(mut v, title(app.id), available, ui.Font.sized(16.0, 3))
+                        label(mut v, name, 16.0, 3, p.ink)
+                        if !app.info.is_empty() { description(mut v, app.info, available, p) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn lookup(apps: Vec<App>, ids: Vec<str>) -> Vec<App> {
+    let result = Vec.new<App>()
+    for id in ids {
+        for app in apps {
+            if app.id == id {
+                result.push(app.clone())
+                break
+            }
+        }
+    }
+    move result
+}
+
+fn browse(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let explore = s.page == "Explore"
+    let featured = explore && s.query.trim().is_empty()
+    let query = std.text.ascii_lower_str(s.query.trim())
+    v.scroll("browse-${s.page}-$query", ui.Box { h: .Fill, gap: 28.0 }.with_pad_xy(38.0, 30.0)) { mut v =>
+        v.col("intro", ui.Box { gap: 5.0 }) { mut v =>
+            label(mut v, if query.is_empty() { s.page.clone() } else { "Search results" }, 32.0, 3, p.ink)
+            let subtitle = if !query.is_empty() { "${s.indices.len()} matches for ${s.query.trim()}" }
+            else if explore { "Discover AppImages from the AM catalog" }
+            else {
+                let total = 0.0
+                for app in s.installed { total += disk_size(app.size) }
+                "${s.installed.len()} AppImages   ·   ${(total / 1048576.0).to_u64()} MiB on disk"
+            }
+            label(mut v, subtitle, 15.0, 0, p.muted)
+        }
+        if featured {
+            section(s.icons, mut v, p, "Random picks", lookup(s.apps, s.picks))
+            section(s.icons, mut v, p, "Creative tools", lookup(s.apps, ["krita", "blender", "inkscape", "kdenlive", "audacity", "gimp"]))
+            section(s.icons, mut v, p, "Everyday essentials", lookup(s.apps, ["firefox", "bitwarden", "joplin", "vlc", "libreoffice", "keepassxc"]))
+        }
+        let results = Vec.new<App>()
+        for i in s.indices {
+            if results.len() == s.offset + 30 { break }
+            if explore { results.push(s.apps[i].clone()) }
+            else { results.push(s.installed[i].clone()) }
+        }
+        let heading = if featured { "All applications (${s.indices.len()})" } else if explore { "Applications" } else { "Your apps" }
+        section(s.icons, mut v, p, heading, results, if query.is_empty() { s.ordering.clone() } else { "" })
+        if results.len() < s.indices.len() { button(mut v, p, "Show more", .More) }
+        if results.is_empty() && s.job.is_empty() { label(mut v, "No matching AppImages", 16.0, 0, p.muted) }
+    }
+}

@@ -1,0 +1,313 @@
+namespace appman
+
+struct State {
+    checked_at: Option<u64> = .None
+    previous: str = "Explore"
+    indices: Vec<u64> = []
+    ordering: str = "A–Z"
+    job: str = ""
+    output: str = ""
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    queue: Vec<str> = []
+    log: str = ""
+    reply: str = ""
+    progress: u64 = 0
+    failed: bool = false
+    press_token: u64 = 0
+    pressed: ui.Id = ui.NO_KEY
+    icons: Vec<Icon> = []
+    inventory_known: bool = false
+    cli: str = ""
+    prefs: Preferences
+    draft: Preferences
+    system_light: bool
+    expanded: bool = false
+    version: str = ""
+    page: str = "Explore"
+    query: str = ""
+    status: str = ""
+    apps: Vec<App> = []
+    installed: Vec<App> = []
+    selected: str = ""
+    details: str = ""
+    action: str = ""
+    picks: Vec<str> = []
+    entry: str = ""
+    offset: u64 = 0
+}
+
+enum Msg {
+    All
+    Update { id: str }
+    Send
+    Reply { value: str }
+    Cancel
+    Done
+    Sort
+    Poll
+    Settle { token: u64 }
+    Press { id: ui.Id }
+    Release
+    Page { name: str }
+    Search { value: str }
+    Path { value: str }
+    Select { id: str }
+    Ask { action: str }
+    Theme { name: str }
+    Manager { name: str }
+    Settings
+    Close
+    Toggle
+    Focus { id: ui.Id }
+    Link { url: str }
+    Reroll
+    Launch
+    More
+    Refresh
+    Save
+    Confirm
+    Back
+}
+
+fn config() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"
+}
+
+fn detect(p: Preferences) -> str needs { std.sys.Env, std.sys.Fs } {
+    if p.path.starts_with("/") { return p.path.clone() }
+    if !p.path.is_empty() { return "" }
+    let path = p.manager
+    if path == "Bundled" { return std.sys.Env.var("APPMAN_BUNDLED") ?? "" }
+    if path == "am" || path == "appman" { return std.sys.which(path, .AllowScripts) ?? "" }
+    if path != "Auto" { return "" }
+    std.sys.which("appman", .AllowScripts) ?? std.sys.which("am", .AllowScripts) ?? std.sys.Env.var("APPMAN_BUNDLED") ?? ""
+}
+
+fn run(program: str, move args: Vec<str>, mut status: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    try {
+        let result = std.sys.Process.run_status(cmd)?
+        if result.status == (std.sys.Exit.Code { code: 0 }) { return clean(result.stdout) }
+        status = if result.stderr.is_empty() { result.stdout.trim() } else { result.stderr.trim() }
+        if status.is_empty() { status = "Command failed: $program" }
+    } catch {
+        std.sys.IoError { .. } => status = "Could not run $program"
+    }
+    ""
+}
+
+fn filter(mut s: State) {
+    let query = std.text.ascii_lower_str(s.query.trim())
+    s.indices = if s.page == "Installed" { results(s.installed, query, s.ordering) } else { results(s.apps, query, s.ordering) }
+    s.offset = 0
+}
+
+fn on(mut child: Option<std.sys.IoChild>, mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if msg is .Poll {
+        if poll(mut child, mut s) is .Some(success) {
+            complete(mut child, mut s, success)
+        }
+        return
+    }
+    if !s.log.is_empty() && !(msg is .Send || msg is .Reply { .. } || msg is .Cancel || msg is .Done || msg is .Press { .. } || msg is .Settle { .. } || msg is .Release) { return }
+    if msg is .Settle { token } {
+        if token == s.press_token { s.pressed = ui.Id.none() }
+        return
+    }
+    if !s.pressed.is_none() && !(msg is .Press { .. }) {
+        cmds.after(std.time.millis(48), .Settle { token: s.press_token })
+    }
+    match move msg {
+        .Poll => {}
+        .Sort => {
+            s.ordering = if s.ordering == "A–Z" { "Z–A" } else if s.ordering == "Z–A" && s.page == "Installed" { "Size" } else { "A–Z" }
+            filter(mut s)
+        }
+        .Update { id } => {
+            if !pending(s.installed).contains(id) { return }
+            s.queue = [move id]
+            s.action = "Update"
+        }
+        .All => {
+            s.action = "Update all"
+            s.queue = pending(s.installed)
+        }
+        .Send => send_reply(mut child, mut s)
+        .Reply { value } => s.reply = move value
+        .Cancel => {
+            stop(mut child)
+            s.job = ""
+            s.log.push(clean(s.output))
+            s.output = ""
+            s.log.push("\nInterrupted. Check the installed inventory.")
+            start(mut child, mut s, "Verify", s.cli.clone(), ["-f"])
+        }
+        .Done => {
+            s.log = ""
+            s.selected = ""
+            s.action = ""
+            s.queue = []
+            s.reply = ""
+            if s.page == "Updates" { check_updates(mut child, mut s) }
+        }
+        .Settle { .. } => {}
+        .Press { id } => { s.press_token += 1; s.pressed = id }
+        .Release => {}
+        .Page { name } => {
+            s.ordering = "A–Z"
+            s.page = move name
+            s.selected = ""
+            s.action = ""
+            s.query = ""
+            filter(mut s)
+            scan_if_due(mut child, mut s)
+        }
+        .Search { value } => {
+            s.query = move value
+            filter(mut s)
+        }
+        .Path { value } => s.draft.path = move value
+        .Settings => {
+            s.previous = s.page.clone()
+            s.draft = s.prefs.clone()
+            s.version = ""
+            if !s.cli.is_empty() && s.job.is_empty() { start(mut child, mut s, "Version", s.cli.clone(), ["-v"]) }
+            s.expanded = false
+            s.action = ""
+            s.selected = ""
+            s.page = "Settings"
+        }
+        .Close => {
+            if s.job == "Version" { stop(mut child); s.job = "" }
+            s.page = s.previous.clone()
+            filter(mut s)
+            s.draft = s.prefs.clone()
+            s.status = ""
+            scan_if_due(mut child, mut s)
+        }
+        .Toggle => s.expanded = !s.expanded
+        .Focus { id } => cmds.focus(id)
+        .Link { url } => {
+            let _ = run("xdg-open", [move url], mut s.status)
+        }
+        .Theme { name } => s.draft.theme = move name
+        .Manager { name } => s.draft.manager = move name
+        .Refresh => {
+            s.action = ""
+            s.status = ""
+            if s.page == "Settings" {
+                let file = "${cache_dir()}/blood-catalog.txt"
+                try {
+                    if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+                } catch { std.sys.IoError { .. } => s.status = "Could not clear the catalog cache." }
+            }
+            if !s.cli.is_empty() { start(mut child, mut s, if s.page == "Updates" { "Scan" } else { "Inventory" }, s.cli.clone(), ["-f"]) }
+        }
+        .Reroll => s.picks = picks(s.apps, s.picks, std.perf.now_ns())
+        .Launch => {
+            s.status = ""
+            let _ = run("gio", ["launch", s.entry.clone()], mut s.status)
+        }
+        .More => s.offset += 30
+        .Select { id } => {
+            s.expanded = false
+            s.selected = move id
+            s.status = ""
+            s.entry = desktop(s.selected)
+            s.details = ""
+            if s.job != "Inventory" && s.job != "Startup" && s.job != "Catalog" {
+                start(mut child, mut s, "Details", s.cli.clone(), ["-a", s.selected.clone()])
+            }
+        }
+        .Back => {
+            if s.action.is_empty() {
+                s.selected = ""
+                if s.job == "Details" { stop(mut child); s.job = "" }
+            }
+            s.action = ""
+        }
+        .Ask { action } => {
+            s.action = move action
+            s.queue = [s.selected.clone()]
+        }
+        .Confirm => {
+            if s.action.is_empty() || s.queue.is_empty() || !s.log.is_empty() { return }
+            s.failed = false
+            s.progress = 0
+            s.status = ""
+            s.log = "${s.action} with ${s.cli}\n"
+            next_job(mut child, mut s, false)
+        }
+        .Save => {
+            let dir = "${config()}/appman-gui"
+            if detect(s.draft).is_empty() {
+                s.status = "Manager unavailable. Choose an installed manager or a trusted absolute path."
+            } else {
+                try {
+                    std.sys.Fs.make_dir_all(dir)?
+                    std.sys.Fs.write_atomic("$dir/preferences.json", std.json.encode(s.draft))?
+                    s.prefs = s.draft.clone()
+                    s.cli = detect(s.prefs)
+                    s.status = ""
+                    s.indices = []
+                    s.apps = []
+                    s.installed = []
+                    s.picks = []
+                    s.checked_at = .None
+                    s.inventory_known = false
+                    start(mut child, mut s, "Inventory", s.cli.clone(), ["-f"])
+                    s.page = "Explore"
+                    s.query = ""
+                    s.ordering = "A–Z"
+                } catch {
+                    std.sys.IoError { .. } => s.status = "Could not save settings."
+                }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let prefs = preferences()
+        let s = State { prefs: prefs.clone(), draft: move prefs, system_light: system_light() }
+        s.cli = detect(s.prefs)
+        if s.cli.is_empty() { s.status = "Choose AppMan or AM in Settings." }
+        else {
+            s.apps = cached_catalog(s.cli)
+            s.picks = picks(s.apps, [], std.perf.now_ns())
+            filter(mut s)
+        }
+        let runner = ui.app.Runner.open<u64, Msg>()
+        defer runner.close()
+        runner.sh.window(1, "AppMan GUI", 1180.0, 840.0)
+        runner.reconcile_windows()
+        if !runner.is_open(1) { return 2 }
+        let _ = runner.with_window(1) { mut window => s.icons = load_icons(mut window) }
+        let child: Option<std.sys.IoChild> = .None
+        if !s.cli.is_empty() { start(mut child, mut s, "Startup", s.cli.clone(), ["-f"]) }
+        while runner.next(mut s,
+            |state, mut shell| {
+                shell.window(1, "AppMan GUI", 1180.0, 840.0)
+                if !state.job.is_empty() { shell.every("process", std.time.millis(32), .Poll) }
+            },
+            |_, state, mut view| draw(state, mut view),
+            |mut state, move msg, mut cmds| on(mut child, mut state, move msg, mut cmds)
+        ) {}
+        if move child is .Some(c) { std.sys.IoChild.abort(move c) }
+        0
+    }
+}
+
+test "manager receives arguments literally and reports failures" {
+    provide { std.sys.Host } {
+        let error = ""
+        let output = run("/usr/bin/printf", ["%s", "a b; c"], mut error)
+        assert output == "a b; c"
+        assert error.is_empty()
+        let _ = run("/usr/bin/false", [], mut error)
+        assert !error.is_empty()
+    }
+}

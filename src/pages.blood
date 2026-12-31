@@ -1,0 +1,218 @@
+namespace appman
+
+fn segments(mut v: ui.View<Msg>, p: Palette, heading: str, selected: str, options: Vec<str>) {
+    v.col(heading, ui.Box { gap: 12.0 }) { mut v =>
+        label(mut v, heading, 20.0, 3, p.ink)
+        let border = v.style(ui.Style { bg: .Some(rgb(0x90919c)), radius: 16.0, clip_children: true })
+        v.row("segments", ui.Box { h: fixed(32.0), style: border, gap: 1.0 }.with_pad_all(1.0)) { mut v =>
+            for name in options {
+                let active = selected == name
+                let style = ui.Style { bg: .Some(rgb(if active { p.selected } else { p.bg })), hover_bg: .Some(rgb(p.hover)) }
+                let msg = if heading == "Appearance" { Msg.Theme { name: name.clone() } } else { Msg.Manager { name: name.clone() } }
+                control(mut v, p, name, ui.Box { h: .Fill, justify: .Center, align: .Center }, style, move msg) { mut v =>
+                    label(mut v, if active { "✓  $name" } else { name.clone() }, 14.0, 1, p.ink)
+                }
+            }
+        }
+    }
+}
+
+fn settings(s: State, mut v: ui.View<Msg>, p: Palette) {
+    v.scroll("settings", ui.Box { h: .Fill, align: .Center }.with_pad_xy(if v.width() > 680.0 { (v.width() - 628.0) / 2.0 } else { 26.0 }, 26.0)) { mut v =>
+        v.col("preferences", ui.Box { max_w: 628.0, gap: 16.0 }) { mut v =>
+            segments(mut v, p, "Appearance", s.draft.theme, ["System", "Light", "Dark"])
+            v.spacer("gap", .Hug, fixed(0.0))
+            v.col("manager", ui.Box { gap: 10.0 }) { mut v =>
+                segments(mut v, p, "Package manager", s.draft.manager, ["Auto", "appman", "am", "Bundled"])
+                label(mut v, "Auto tries installed AppMan, installed AM, then bundled AppMan. The bundled copy shares your AppMan configuration and defaults to ~/Applications.", 14.0, 0, p.ink)
+            }
+            v.col("override", ui.Box { gap: 4.0 }) { mut v =>
+                let style = v.style(ui.Style { bg: .Some(rgb(p.bg)), border: .Some(rgb(0x90919c)), border_w: 1.0, radius: 4.0, color: .Some(rgb(p.ink)), font: ui.Font.sized(16.0, 0), pad: ui.Insets.xy(16.0, 0.0) })
+                v.field("path", "Executable override", s.draft.path, ui.FieldSpec { h: fixed(48.0), style }, |move value| .Path { value: move value })
+                label(mut v, "    Leave blank to use the selected manager.", 13.0, 0, p.muted)
+            }
+            v.col("active", ui.Box {}) { mut v =>
+                label(mut v, "Active CLI  ·  ${s.cli}", 14.0, 0, p.ink)
+                label(mut v, "Version  ·  ${s.version}", 14.0, 0, p.ink)
+            }
+            v.rect("rule", ui.Box { h: fixed(1.0), style: v.style(ui.Style { bg: .Some(rgb(p.edge)) }) })
+            v.row("actions", ui.Box { gap: 10.0 }) { mut v =>
+                button(mut v, p, "⟳  Clear cache and reload", .Refresh)
+                button(mut v, p, "Save changes", .Save, true)
+            }
+        }
+    }
+}
+
+fn metadata(mut v: ui.View<Msg>, p: Palette, name: str, value: str) {
+    v.row(name, ui.Box { min_h: 32.0, align: .Center }) { mut v =>
+        v.col("label", ui.Box { w: fixed(135.0) }) { mut v =>
+            label(mut v, name, 14.0, 0, p.muted)
+        }
+        label(mut v, value, 14.0, 3, p.ink)
+    }
+}
+
+fn links(text: str) -> Vec<str> {
+    let urls = Vec.new<str>()
+    for line in text.lines() {
+        for word in line.split(" ") {
+            if (word.starts_with("https://") || word.starts_with("http://")) && !urls.contains(word) {
+                urls.push(word.clone())
+            }
+        }
+    }
+    move urls
+}
+
+fn details(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let id = s.selected
+    let catalog = lookup(s.apps, [id.clone()])
+    let local = lookup(s.installed, [id.clone()])
+    let installed = !local.is_empty()
+    v.scroll("details", ui.Box { h: .Fill, align: .Center }.with_pad_xy(if v.width() > 918.0 { (v.width() - 850.0) / 2.0 } else { 34.0 }, 30.0)) { mut v =>
+        v.col("package", ui.Box { max_w: 850.0, gap: 24.0 }) { mut v =>
+            v.row("title", ui.Box { gap: 20.0, align: .Center }) { mut v =>
+                badge(s.icons, mut v, id, true)
+                v.col("identity", ui.Box { gap: 2.0 }) { mut v =>
+                    label(mut v, title(id), 28.0, 3, p.ink)
+                    let status = if installed { "Installed" } else if s.inventory_known { "Available" } else { "Inventory unavailable" }
+                    label(mut v, status, 14.0, 3, p.accent)
+                }
+            }
+            if !s.action.is_empty() {
+                label(mut v, "${s.action} $id using ${s.cli}?", 16.0, 1, p.ink)
+                v.row("confirm", ui.Box { gap: 12.0 }) { mut v =>
+                    button(mut v, p, "Cancel", .Back)
+                    button(mut v, p, "Confirm", .Confirm, true)
+                }
+            } else {
+                v.row("actions", ui.Box { gap: 10.0 }) { mut v =>
+                    if installed {
+                        if !s.entry.is_empty() { button(mut v, p, "Open", .Launch, true) }
+                        if !local[0].locked { button(mut v, p, "Update", .Ask { action: "Update" }) }
+                        button(mut v, p, "Remove", .Ask { action: "Remove" })
+                    } else if s.inventory_known { button(mut v, p, "⬇  Install", .Ask { action: "Install" }, true) }
+                }
+            }
+            if !catalog.is_empty() { label(mut v, catalog[0].info, 16.0, 0, p.ink) }
+            let panel = v.style(ui.Style { bg: .Some(rgb(p.panel)), radius: 12.0 })
+            v.col("metadata", ui.Box { style: panel }.with_pad_all(20.0)) { mut v =>
+                metadata(mut v, p, "Package", id)
+                metadata(mut v, p, "Format", "AppImage")
+                metadata(mut v, p, "Source", if catalog.is_empty() { "Local inventory" } else { "AM catalog" })
+                let parts = s.cli.split("/")
+                metadata(mut v, p, "Manager", parts[parts.len()-1])
+                if installed { metadata(mut v, p, "Version and size", local[0].info) }
+            }
+            v.col("links", ui.Box { gap: 12.0 }.with_pad_xy(16.0, 0.0)) { mut v =>
+                if s.job == "Details" { label(mut v, "Loading package information…", 14.0, 1, p.muted) }
+                for url in links(s.details) {
+                    trigger(mut v, p, "↗   $url", .Link { url: url.clone() })
+                }
+                control(mut v, p, "toggle", ui.Box { align: .Center, h: fixed(38.0) }, ui.Style { radius: 8.0, hover_bg: .Some(rgb(p.hover)) }, .Toggle) { mut v =>
+                    label(mut v, "CLI package information", 16.0, 0, p.ink)
+                    v.spacer("space", .Fill, .Hug)
+                    label(mut v, if s.expanded { "⌃" } else { "⌄" }, 18.0, 0, p.muted)
+                }
+                if s.expanded {
+                    for line in s.details.lines() { label(mut v, line, 14.0, 0, p.muted) }
+                }
+            }
+        }
+    }
+}
+
+test "details expose only distinct web links" {
+    let urls = links("Site: https://krita.org\nhttps://krita.org file:///tmp/private\nhttp://example.org")
+    assert urls.len() == 2
+    assert urls[0] == "https://krita.org"
+}
+
+test "featured apps follow section order and skip missing packages" {
+    let apps: Vec<App> = [App { id: "a", info: "" }, App { id: "b", info: "" }]
+    let items = lookup(apps, ["b", "missing", "a"])
+    assert items.len() == 2 && items[0].id == "b" && items[1].id == "a"
+}
+
+fn operation(s: State, mut v: ui.View<Msg>, p: Palette) {
+    v.col("operation", ui.Box { h: .Fill, gap: 16.0 }.with_pad_all(34.0)) { mut v =>
+        label(mut v, "${s.action}   ${s.progress} / ${s.queue.len()}", 24.0, 3, p.ink)
+        let panel = v.style(ui.Style { bg: .Some(rgb(p.panel)), radius: 14.0 })
+        v.scroll("log", ui.Box { h: .Fill, style: panel }.with_pad_all(18.0)) { mut v =>
+            let text = "${s.log}${clean(s.output)}".replace("\r\n", "\n").replace("\r", "\n")
+            label(mut v, text, 14.0, 0, p.ink)
+        }
+        if s.job == "Operation" {
+            label(mut v, "Reply to the package manager here. Never enter passwords or credentials.", 14.0, 1, p.muted)
+            v.row("input", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                let style = v.style(ui.Style { bg: .Some(rgb(p.panel)), color: .Some(rgb(p.ink)), radius: 10.0, border_w: 1.0, border: .Some(rgb(p.muted)) })
+                v.field("reply", "Reply", s.reply, ui.FieldSpec { style }, |move value| .Reply { value: move value })
+                v.on_key(.Enter, ui.Mods {}, .Send)
+                button(mut v, p, "Send", .Send, true)
+                button(mut v, p, "Stop", .Cancel)
+            }
+        } else if s.job.is_empty() { button(mut v, p, "Done", .Done, true) }
+        else if s.job == "Verify" { label(mut v, "Verifying installed apps…", 14.0, 1, p.muted) }
+        else { label(mut v, "Waiting for the terminal…", 14.0, 1, p.muted) }
+    }
+}
+
+fn updates(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let ids = pending(s.installed)
+    v.scroll("updates", ui.Box { h: .Fill, gap: 18.0 }.with_pad_xy(if v.width() > 988.0 { (v.width()-940.0)/2.0 } else { 24.0 }, 30.0)) { mut v =>
+        if !s.action.is_empty() {
+            label(mut v, "Apply updates?", 24.0, 3, p.ink)
+            label(mut v, "Close these apps first. The manager will install available updates.", 16.0, 0, p.ink)
+            label(mut v, std.text.join(s.queue, ", "), 15.0, 1, p.muted)
+            v.row("confirm", ui.Box { gap: 10.0 }) { mut v =>
+                button(mut v, p, "Cancel", .Back)
+                button(mut v, p, "Update", .Confirm, true)
+            }
+            v.key(.Escape, ui.Mods {}, .Back)
+        } else {
+            label(mut v, "Updates", 32.0, 3, p.ink)
+            if !s.job.is_empty() {
+                let text = if s.job == "Releases" { "Checking for updates   ${s.progress} / ${s.queue.len()}" } else { "Checking installed apps…" }
+                label(mut v, text, 16.0, 1, p.accent)
+                v.describe_live_polite()
+                return
+            }
+            let unknown = 0u64
+            for app in s.installed {
+                if !app.locked && app.release is .Unknown { unknown += 1 }
+            }
+            v.row("summary", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                let summary = if !s.inventory_known { "Inventory unavailable" }
+                    else if s.installed.is_empty() { "No installed AppImages" }
+                    else if ids.is_empty() { "No updates found" }
+                    else if ids.len() == 1 { "1 update available" }
+                    else { "${ids.len()} updates available" }
+                label(mut v, summary, 20.0, 2, p.ink)
+                v.spacer("space", .Fill, .Hug)
+                if !s.cli.is_empty() { button(mut v, p, "Check again", .Refresh) }
+                if !ids.is_empty() { button(mut v, p, "Update all", .All, true) }
+            }
+            if unknown > 0 {
+                let note = if unknown == 1 { "1 app could not be checked." } else { "$unknown apps could not be checked." }
+                label(mut v, "$note You can check manually in Installed.", 14.0, 0, p.muted)
+            }
+            let shown = false
+            for app in s.installed {
+                if !available(app) || !std.text.ascii_lower_str(app.id).contains(std.text.ascii_lower_str(s.query.trim())) { continue }
+                let .Newer { tag } = app.release else { continue }
+                shown = true
+                let base = ui.Style { bg: .Some(rgb(p.panel)), hover_bg: .Some(rgb(p.hover)), radius: 14.0 }
+                control(mut v, p, app.id, ui.Box { min_h: 86.0, gap: 18.0, align: .Center }.with_pad_xy(18.0, 12.0), base, .Select { id: app.id.clone() }) { mut v =>
+                    badge(s.icons, mut v, app.id, false)
+                    v.col("version", ui.Box { gap: 4.0 }) { mut v =>
+                        label(mut v, title(app.id), 16.0, 3, p.ink)
+                        label(mut v, "${app.version}   →   $tag", 14.0, 0, p.muted)
+                    }
+                    button(mut v, p, "Update", .Update { id: app.id.clone() })
+                }
+            }
+            if !shown && !ids.is_empty() { label(mut v, "No updates match your search.", 15.0, 0, p.muted) }
+        }
+    }
+}

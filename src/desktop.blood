@@ -1,0 +1,15 @@
+namespace appman
+
+fn desktop(id: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share"
+    let dirs = std.sys.Env.var("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share"
+    for dir in "$data:$dirs".split(":") {
+        if !dir.starts_with("/") { continue }
+        for name in ["$id-AM.desktop", "appii-$id.desktop", "$id.desktop"] {
+            let file = "$dir/applications/$name"
+            if std.sys.Fs.exists(file) ?? false { return file.clone() }
+        }
+    }
+    ""
+}

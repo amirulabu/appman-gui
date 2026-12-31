@@ -1,0 +1,22 @@
+namespace appman
+
+struct Icon {
+    name: str
+    handle: ui.ImageId
+}
+
+fn load_icons(mut window: ui.Window) -> Vec<Icon> needs { std.sys.Fs, ui.WindowHost } {
+    let icons = Vec.new<Icon>()
+    let exe = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+    let dir = std.path.parent(exe) ?? "."
+    for name in ["krita", "blender", "inkscape", "kdenlive", "audacity", "gimp", "firefox", "bitwarden", "joplin", "vlc", "libreoffice", "keepassxc"] {
+        let data = std.sys.Fs.read("$dir/icons/$name.png") ?? []
+        if data.is_empty() { continue }
+        try {
+            let img = image.decode(data, image.Caps { max_pixels: 65536 })?
+            let handle = window.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64())
+            if handle != ui.ImageId.none() { icons.push(Icon { name: name.clone(), handle }) }
+        } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => continue }
+    }
+    move icons
+}

@@ -1,0 +1,233 @@
+namespace appman
+
+fn store_child(mut child: Option<std.sys.IoChild>, move c: std.sys.IoChild) needs { std.sys.Process } {
+    let old = std.mem.replace(mut child, .Some(move c))
+    if move old is .Some(previous) { std.sys.IoChild.abort(move previous) }
+}
+
+fn release_tag(raw: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(raw).field("tag_name")?.as_str()?
+}
+
+fn stop(mut child: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    let running = std.mem.replace(mut child, .None)
+    if move running is .Some(c) { std.sys.IoChild.abort(move c) }
+}
+
+fn start(mut child: Option<std.sys.IoChild>, mut s: State, job: str, program: str, move args: Vec<str>) needs { std.sys.Process } {
+    stop(mut child)
+    s.job = ""
+    s.output = ""
+    s.buffer.clear()
+    let command = std.sys.command(program)
+    command.args = move args
+    let opts = std.sys.SpawnOptions { stdin: if job == "Operation" { .Pipe } else { .Null }, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
+    try {
+        let c = std.sys.spawn_io(command, opts)?
+        store_child(mut child, move c)
+        s.job = job.clone()
+    } catch {
+        std.sys.IoError { .. } => s.status = "Could not start $program"
+    }
+}
+
+fn poll(mut child: Option<std.sys.IoChild>, mut s: State) -> Option<bool> needs { std.sys.Process } {
+    let running = std.mem.replace(mut child, .None)
+    let .Some(c) = move running else { return .None }
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0..32 {
+        let count = c.read_stdout_within(mut bytes, 0) ?? 0
+        if count == 0 { break }
+    }
+    if s.job == "Operation" { s.output.push(std.text.from_utf8_lossy(bytes.view_of())) }
+    else { s.buffer.push_bytes(bytes.view_of()) }
+    if s.job == "Operation" && s.output.len() > 32000 {
+        let first = s.output.floor_char_boundary(s.output.len() - 32000)
+        s.output = s.output[first..s.output.len()].clone()
+    }
+    let done = try { c.try_wait()? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.IoChild.abort(move c)
+            return .Some(false)
+        }
+    }
+    if done is .Some(_) {
+        try {
+            let result = std.sys.IoChild.close(move c)?
+            if s.job != "Operation" { s.output = std.text.from_utf8_lossy(s.buffer.view_of()) }
+            s.output.push(result.stdout)
+            return .Some(result.status == (std.sys.Exit.Code { code: 0 }))
+        } catch { std.sys.IoError { .. } => return .Some(false) }
+    }
+    store_child(mut child, move c)
+    .None
+}
+
+fn send_reply(mut child: Option<std.sys.IoChild>, mut s: State) needs { std.sys.Process } {
+    let running = std.mem.replace(mut child, .None)
+    if move running is .Some(c) {
+        try {
+            c.write_all("${s.reply}\n")?
+            s.reply = ""
+        } catch { std.sys.IoError { .. } => s.status = "The command stopped accepting input." }
+        store_child(mut child, move c)
+    }
+}
+
+fn next_job(mut child: Option<std.sys.IoChild>, mut s: State, checking: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    while s.progress < s.queue.len() {
+        let id = s.queue[s.progress].clone()
+        s.progress += 1
+        if checking {
+            for app in s.installed {
+                if app.id == id && !app.repo.is_empty() {
+                    let suffix = if app.version.contains("-nightly.") { "?per_page=30" } else { "/latest" }
+                    let url = "https://api.github.com/repos/${app.repo}/releases$suffix"
+                    start(mut child, mut s, "Releases", "curl", ["-q", "-fsS", "--connect-timeout", "8", "--max-time", "15", "--max-filesize", "2097152", "-A", "AppMan-GUI", url.clone()])
+                    return
+                }
+            }
+            continue
+        }
+        s.log.push("\n[${s.progress}/${s.queue.len()}] $id\n")
+        let flag = if s.action == "Install" { "-ia" } else if s.action == "Remove" { "-R" } else { "-u" }
+        if flag == "-u" {
+            let app = App { id: id.clone(), info: "" }
+            inspect(mut app, s.cli.ends_with("/am"))
+            if app.locked {
+                s.log.push("Skipped: ${app.result}\n")
+                s.failed = true
+                continue
+            }
+        }
+        if s.cli.ends_with("/am") && flag != "-u" {
+            for terminal in ["gnome-terminal", "konsole", "xfce4-terminal", "xterm"] {
+                if std.sys.which(terminal, .BinaryOnly) is .Some(exe) {
+                    let args: Vec<str> = match terminal {
+                        "gnome-terminal" => ["--wait", "--"],
+                        "konsole" => ["--nofork", "-e"],
+                        "xfce4-terminal" => ["--disable-server", "-x"],
+                        _ => ["-e"],
+                    }
+                    args.push(s.cli.clone())
+                    args.push(flag.clone())
+                    args.push(id.clone())
+                    s.log.push("Continue in the terminal.\n")
+                    start(mut child, mut s, "Terminal", exe, move args)
+                    return
+                }
+            }
+            s.status = "AM requires GNOME Terminal, Konsole, Xfce Terminal or xterm."
+            return
+        }
+        let args: Vec<str> = ["SHELL=/bin/sh", "TERM=dumb", "NO_COLOR=1", "LC_ALL=C.UTF-8", "AG_CLI=${s.cli}", "AG_ACTION=$flag", "AG_ID=$id", "/usr/bin/script", "-qefc", r#"exec "$AG_CLI" "$AG_ACTION" "$AG_ID""#, "/dev/null"]
+        start(mut child, mut s, "Operation", "/usr/bin/env", move args)
+        return
+    }
+    if checking {
+        if s.inventory_known { s.checked_at = .Some(std.perf.now_ns()) }
+        if s.page == "Settings" { start(mut child, mut s, "Version", s.cli.clone(), ["-v"]) }
+    } else {
+        s.log.push(if s.failed { "\nOne or more commands failed." } else { "\nCommands completed." })
+        start(mut child, mut s, "Verify", s.cli.clone(), ["-f"])
+    }
+}
+
+fn inventory(mut s: State, raw: str, success: bool) needs { std.sys.Fs, std.sys.Env } {
+    s.checked_at = .None
+    s.inventory_known = success
+    s.installed = []
+    if !success { filter(mut s); return }
+    s.installed = parse(raw, true)
+    for i in 0..s.installed.len() {
+        inspect(mut s.installed[i], s.cli.ends_with("/am"))
+    }
+    filter(mut s)
+}
+
+fn complete(mut child: Option<std.sys.IoChild>, mut s: State, success: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let job = std.mem.take(mut s.job)
+    let raw = std.mem.take(mut s.output)
+    if !success && job != "Releases" && job != "Operation" && job != "Terminal" {
+        s.status = if raw.is_empty() { "$job failed." } else { clean(raw).trim() }
+    }
+    match job {
+        "Version" => s.version = clean(raw).trim(),
+        "Details" => s.details = clean(raw),
+        "Scan" => inventory(mut s, raw, success),
+        "Startup" | "Inventory" => {
+            inventory(mut s, raw, success)
+            if job == "Inventory" || s.apps.is_empty() {
+                start(mut child, mut s, "Catalog", s.cli.clone(), ["-l", "--appimages"])
+            }
+        }
+        "Catalog" => {
+            if success {
+                let apps = parse(raw, false)
+                if apps.is_empty() { s.status = "No AppImages found in the catalog." }
+                else {
+                    s.apps = move apps
+                    filter(mut s)
+                    s.picks = picks(s.apps, [], std.perf.now_ns())
+                    cache_catalog(s.cli, raw, mut s.status)
+                }
+            }
+        }
+        "Releases" => {
+
+            for i in 0..s.installed.len() {
+                if s.installed[i].id == s.queue[s.progress-1] {
+                    let version = s.installed[i].version
+                    let tag = if !success { "" } else if version.contains("-nightly.") { nightly_tag(raw) } else { release_tag(raw) ?? "" }
+                    let result = comparison(version, tag)
+                    s.installed[i].release = move result
+                }
+            }
+            next_job(mut child, mut s, true)
+        }
+        "Operation" | "Terminal" => {
+            s.log.push(clean(raw))
+            if !success { s.failed = true; s.log.push("\nCommand failed.\n") }
+            next_job(mut child, mut s, false)
+        }
+        "Verify" => {
+            inventory(mut s, raw, success)
+            if success {
+                for id in s.queue {
+                    let found = for app in s.installed { if app.id == id { break true } } else { false }
+                    if found == (s.action == "Remove") { s.log.push("\nInventory did not confirm the change for $id.") }
+                }
+            }
+        }
+        _ => {}
+    }
+    if s.job.is_empty() && (job == "Scan" || job == "Catalog" || job == "Startup" || job == "Inventory") {
+        if !s.selected.is_empty() { start(mut child, mut s, "Details", s.cli.clone(), ["-a", s.selected.clone()]) }
+        else if s.page == "Updates" || job == "Scan" { check_updates(mut child, mut s) }
+        else if s.page == "Settings" { start(mut child, mut s, "Version", s.cli.clone(), ["-v"]) }
+    }
+}
+
+test "interactive command receives replies and reports its exit" {
+    provide { std.sys.Host } {
+        let prefs = Preferences { theme: "Dark", manager: "Auto", path: "" }
+        let s = State { prefs: prefs.clone(), draft: move prefs, system_light: false, reply: "yes" }
+        let child: Option<std.sys.IoChild> = .None
+        start(mut child, mut s, "Operation", "/bin/sh", ["-c", r#"read -r reply; printf '%s' "$reply""#])
+        send_reply(mut child, mut s)
+        let done = false
+        let deadline = std.perf.now_ns() + 2000000000
+        while std.perf.now_ns() < deadline {
+            if poll(mut child, mut s) is .Some(ok) { done = ok; break }
+        }
+        if move child is .Some(c) { std.sys.IoChild.abort(move c) }
+        assert done
+        assert s.output == "yes"
+        assert s.reply.is_empty()
+    }
+}
+
+test "release API responses require a tag" {
+    assert (release_tag(r#"{"tag_name":"v1.10"}"#) ?? "") == "v1.10"
+    assert (release_tag(r#"{"message":"Not Found"}"#) ?? "").is_empty()
+}

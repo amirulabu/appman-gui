@@ -8,7 +8,32 @@ Browse, install and update AppImages on Linux with a Flutter desktop client for 
 
 Make the downloaded AppImage executable with `chmod +x AppMan-GUI-*-x86_64.AppImage`, then double-click it to launch.
 
-## Screenshots
+## Run the Blood port
+
+This branch includes a native Linux client written in Blood 0.0.28. The Flutter client still builds the published releases. The screenshots and Flutter instructions below describe that version.
+
+On x86-64 Linux, install Blood, Clang 19 or newer, curl, unzip, rsvg-convert, a Vulkan driver and development headers for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig. Install AppMan or AM for local development.
+
+```sh
+./tool/build-blood.sh --release
+./build/appman_gui
+```
+
+The build script verifies wgpu-native 29.0.1.1 and builds the locked Blood packages in a temporary workspace so the UI can include the local renderer headers. Keep `build/wgpu/lib` and `build/icons` beside the executable. Run `blood check`, `blood lint` and `blood test` for development checks. Use `./tool/package.sh --blood` to bundle the native client and AppMan with the packaging tools listed below.
+
+You can search the catalog, reroll six picks, inspect installed apps, launch matching desktop entries and manage individual packages. Settings stores the theme, manager choice and executable override in `$XDG_CONFIG_HOME/appman-gui/preferences.json`, with `~/.config` as the default configuration directory. Select Auto and leave the override blank for automatic detection. System follows the GNOME color preference at startup and defaults to dark.
+
+The client reads the existing Flutter catalog cache and saves its own copy on refresh. Search ranks exact names first. Click the sort control to cycle through name order and, on Installed, disk size. Ctrl K focuses search, Escape clears it, F5 refreshes the catalog and Ctrl comma opens Settings.
+
+Opening Updates checks managed, unlocked AppImages for newer GitHub releases. Only apps with a confirmed newer version appear. The app reuses completed checks for 15 minutes during the session. Switching tabs keeps an active scan running. Each row shows the installed and available versions. Nightly builds with a `-nightly.` tag use the most recent matching release among the latest 30 entries. Check again bypasses the timer and repeats the scan without installing anything.
+
+Update all asks for confirmation and runs the manager only for apps with a newer release, including any hidden by the search field. The manager decides which release to install. Updates reports how many managed apps it could not check, including unsupported sources, unfamiliar version formats and failed requests. You can run their updaters manually through Installed.
+
+Package changes show live output and accept replies in the app. Never enter credentials in the reply field. AM installs and removals use a separate terminal for authentication. The client checks the inventory again after each batch.
+
+The featured app icons come from [Papirus 20260801](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/tree/20260801/Papirus/64x64/apps). The [Papirus license](assets/papirus/LICENSE) covers the included SVGs.
+
+## Flutter screenshots
 
 ![Explore showing six random AppImage picks, a Reroll button and creative tools](assets/screenshots/explore.png)
 

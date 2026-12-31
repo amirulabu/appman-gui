@@ -1,0 +1,123 @@
+namespace appman
+
+@derive(Copy)
+struct Palette {
+    pressed: ui.Id = ui.NO_KEY
+    bg: u32 = 0x191b20
+    panel: u32 = 0x23262b
+    ink: u32 = 0xe3e2ea
+    muted: u32 = 0xc5c6d0
+    edge: u32 = 0x383a41
+    accent: u32 = 0xacc7ff
+    inverse: u32 = 0x172e57
+    hover: u32 = 0x31353f
+    selected: u32 = 0x404558
+    warning: u32 = 0x382f20
+}
+
+fn palette(s: State) -> Palette {
+    if s.draft.theme == "Light" || s.draft.theme == "System" && s.system_light {
+        return Palette { pressed: s.pressed, bg: 0xf7f8fc, panel: 0xffffff, ink: 0x181c24, muted: 0x484e5a, edge: 0xd9dce5, accent: 0x275bbc, inverse: 0xffffff, hover: 0xe8edfa, selected: 0xc9daff, warning: 0xffedc6 }
+    }
+    Palette { pressed: s.pressed }
+}
+
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+fn fixed(pt: f32) -> ui.Sizing { .Fixed { pt } }
+
+fn label(mut v: ui.View<Msg>, text: str, size: f32, weight: u8, color: u32) {
+    let style = v.style(ui.Style { font: ui.Font.sized(size, weight), color: .Some(rgb(color)) })
+    v.label_styled(text, style)
+}
+
+fn button(mut v: ui.View<Msg>, p: Palette, text: str, move msg: Msg, primary: bool = false) {
+    let bg = if primary { p.accent } else { p.panel }
+    let ink = if primary { p.inverse } else { p.accent }
+    let style = ui.Style { bg: .Some(rgb(bg)), color: .Some(rgb(ink)), radius: 20.0, font: ui.Font.sized(14.0, 1), hover_bg: .Some(rgb(bg).mix_srgb(rgb(ink), 0.12)) }
+    control(mut v, p, text, ui.Box { w: .Hug, h: fixed(34.0), align: .Center }.with_pad_xy(17.0, 0.0), style, move msg) { mut v =>
+        label(mut v, text, 14.0, 1, ink)
+    }
+}
+
+fn header(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let sub = !s.selected.is_empty() || s.page == "Settings"
+    let narrow = v.width() < 940.0
+    let bar = v.style(ui.Style { bg: .Some(rgb(p.panel)) })
+    v.row("header", ui.Box { h: fixed(if sub { 56.0 } else { 76.0 }), style: bar, align: .Center, gap: if sub { 12.0 } else { 10.0 } }.with_pad_xy(if narrow { 10.0 } else if sub { 20.0 } else { 26.0 }, 0.0)) { mut v =>
+        if sub {
+            let back = if s.page == "Settings" { Msg.Close } else { Msg.Back }
+            v.key(.Escape, ui.Mods {}, back.clone())
+            trigger(mut v, p, "←", move back, 24.0)
+            v.spacer("gap", fixed(10.0), .Hug)
+            if s.page == "Settings" { label(mut v, "Settings", 21.0, 0, p.ink) }
+            else { label(mut v, "Application details", 17.0, 3, p.ink) }
+        } else {
+            let logo = v.style(ui.Style { bg: .Some(rgb(0x2563eb)), radius: 10.0 })
+            v.row("logo", ui.Box { w: fixed(38.0), h: fixed(38.0), align: .Center, justify: .Center, style: logo }) { mut v =>
+                label(mut v, "AG", 16.0, 3, 0xffffff)
+            }
+            if !narrow {
+                label(mut v, "AppMan", 21.0, 3, p.ink)
+                v.spacer("gap", fixed(12.0), .Hug)
+            }
+            for name in ["Explore", "Installed", "Updates"] {
+                let active = name == s.page
+                let nav = ui.Style { bg: .Some(rgb(if active { p.hover } else { p.panel })), hover_bg: .Some(rgb(p.hover)), radius: 10.0 }
+                control(mut v, p, name, ui.Box { w: .Hug, h: fixed(34.0), align: .Center, gap: 9.0 }.with_pad_xy(12.0, 0.0), nav, .Page { name: name.clone() }) { mut v =>
+                    let color = if active { p.accent } else { p.muted }
+                    let symbol = if name == "Explore" { "◎" } else if name == "Installed" { "▣" } else { "⇩" }
+                    label(mut v, symbol, 19.0, 1, color)
+                    if v.width() > 740.0 { label(mut v, name, 14.0, 3, color) }
+                }
+            }
+            v.spacer("space", .Fill, .Hug)
+            let search = v.style(ui.Style { bg: .Some(rgb(p.bg)), radius: 12.0 })
+            v.row("search", ui.Box { style: search, w: fixed(if narrow { v.width() * 0.30 } else { v.width() * 0.355 }), h: fixed(48.0), align: .Center, gap: 10.0 }.with_pad_xy(12.0, 0.0)) { mut v =>
+                v.canvas_static("magnifier", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
+                    let pen = ui.canvas.StrokeStyle { width: 2.0, ink: rgb(p.muted) }
+                    c.arc(ui.canvas.Pt { x: 7.0, y: 7.0 }, 5.0, 0.0, 6.2832, pen)
+                    c.line(ui.canvas.Pt { x: 11.0, y: 11.0 }, ui.canvas.Pt { x: 16.0, y: 16.0 }, pen)
+                }
+                let field = v.style(ui.Style { bg: .Some(rgb(p.bg)), color: .Some(rgb(p.ink)), font: ui.Font.sized(16.0, 0), radius: 8.0 })
+                v.field("query", "Search applications", s.query, ui.FieldSpec { style: field }, |move value| .Search { value: move value })
+                let id = v.last_id()
+                v.key(.Char { ch: 107 }, ui.Mods { ctrl: true }, .Focus { id })
+                if !narrow { label(mut v, "Ctrl K", 14.0, 0, p.muted) }
+            }
+            trigger(mut v, p, "⟳", .Refresh, 23.0)
+            trigger(mut v, p, "⚙", .Settings, 23.0)
+            v.key(.Escape, ui.Mods {}, .Search { value: "" })
+            v.key(.F { n: 5 }, ui.Mods {}, .Refresh)
+            v.key(.Char { ch: 44 }, ui.Mods { ctrl: true }, .Settings)
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s)
+    let background = v.style(ui.Style { bg: .Some(rgb(p.bg)) })
+    v.col("root", ui.Box { h: .Fill, style: background }) { mut v =>
+        if s.log.is_empty() { header(s, mut v, p) }
+        if s.job == "Catalog" || s.job == "Inventory" || s.job == "Startup" {
+            label(mut v, if s.job == "Catalog" { "Refreshing catalog…" } else { "Reading installed apps…" }, 14.0, 1, p.accent)
+            v.describe_live_polite()
+        }
+        if !s.status.is_empty() { label(mut v, s.status, 14.0, 1, p.accent) }
+        let entry = v.style(ui.Style { fade_enter: true, enter_dy: 10.0, transition: .Curve(motion.SWIFT.enter) })
+        let page = if !s.log.is_empty() { "operation" } else { "page-${s.page}-${s.selected}-${s.action}" }
+        v.col(page, ui.Box { h: .Fill, style: entry }) { mut v =>
+            if !s.log.is_empty() { operation(s, mut v, p) }
+            else if !s.selected.is_empty() { details(s, mut v, p) }
+            else if s.page == "Settings" { settings(s, mut v, p) }
+            else if s.page == "Updates" { updates(s, mut v, p) }
+            else { browse(s, mut v, p) }
+        }
+        if s.selected.is_empty() {
+            let bar = v.style(ui.Style { bg: .Some(rgb(p.warning)) })
+            v.row("warning", ui.Box { style: bar, h: fixed(37.0), justify: .Center, align: .Center, gap: 10.0 }) { mut v =>
+                label(mut v, "⚠", 16.0, 1, p.ink)
+                label(mut v, "Use all applications at your own risk. Only install software from sources you trust.", 13.0, 1, p.ink)
+            }
+        }
+    }
+}
